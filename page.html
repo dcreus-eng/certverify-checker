@@ -11,10 +11,43 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 16px 48px; }
   h1 { font-size: 1.6rem; margin: 0 0 8px; }
+  h2 { font-size: 1.15rem; margin: 0 0 12px; }
+  h3 { font-size: 1rem; font-weight: 700; margin: 16px 0 4px; }
+  h2 + h3 { margin-top: 0; }
   p { margin: 0 0 16px; }
-  .pickers { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; margin: 24px 0 16px; }
+  a { color: var(--accent); }
+  .icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Header bar: full width, its contents on the 880 px column. One row from 640 px up. */
+  .topbar { background: var(--panel); border-bottom: 1px solid var(--line); min-height: 56px; }
+  .topbar-inner { max-width: 880px; min-height: 56px; margin: 0 auto; padding: 10px 16px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px; }
+  @media (min-width: 640px) { .topbar-inner { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; } }
+  .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .brand .icon { width: 22px; height: 22px; color: var(--accent); }
+  .brand-name { font-weight: 700; }
+  .brand-divider { width: 1px; height: 20px; background: var(--line); }
+  .brand-tool { color: var(--muted); }
+  .site-link { font-size: 0.9rem; }
+
+  /* Hero: the title, the intro and three trust points (one row from 640 px up). */
+  .trust-points { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: 1fr; }
+  @media (min-width: 640px) { .trust-points { grid-template-columns: repeat(3, 1fr); } }
+  .trust-point { display: flex; gap: 12px; align-items: flex-start; background: var(--panel); border-radius: 10px; padding: 12px 14px; }
+  .trust-point .icon { color: var(--accent); margin-top: 2px; }
+  .trust-point strong { display: block; }
+  .trust-point span { color: var(--muted); font-size: 0.9rem; }
+
+  /* Cards: the form and sections 5 to 8. */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 24px; margin-top: 24px; }
+  @media (max-width: 560px) { .card { padding: 16px; } }
+  .card ol, .card ul { margin: 0; padding-left: 1.4rem; }
+  .card li { margin-bottom: 8px; }
+  .card li:last-child { margin-bottom: 0; }
+  .card > p:last-child { margin-bottom: 0; }
+
+  .pickers { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; margin: 16px 0 12px; }
   @media (max-width: 560px) { .pickers { grid-template-columns: 1fr; } }
   .picker { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 16px; background: var(--panel); cursor: pointer; min-width: 0; }
   .picker.dragging { border-color: var(--accent); }
@@ -23,35 +56,117 @@
   .picker .chosen { display: block; margin-top: 8px; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
   button { font: inherit; padding: 10px 24px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
-  #result { margin-top: 24px; padding: 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* Inside the form card the result area has no box of its own. */
+  #result { margin-top: 24px; padding: 16px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   #result:empty { display: none; }
   #result .ok { color: var(--ok); }
   #result .bad { color: var(--bad); }
   #result .warn { color: var(--warn); }
   #result .muted { color: var(--muted); }
   .note { color: var(--muted); font-size: 0.9rem; }
-  a { color: var(--accent); }
+
+  /* The verdict banner, at the top of the result area, chosen from verify()'s verdict. */
+  .verdict { --tone: var(--muted); margin: 0 0 12px; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--tone); background: color-mix(in srgb, var(--tone) 10%, transparent); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; white-space: normal; }
+  .verdict-valid { --tone: var(--ok); }
+  .verdict-invalid { --tone: var(--bad); }
+  .verdict-incomplete { --tone: var(--warn); }
+  .verdict-nothing_anchored { --tone: var(--muted); }
+  .verdict-title { display: block; font-size: 1.05rem; font-weight: 700; color: var(--fg); }
+  .verdict-text { margin: 4px 0 0; }
+
+  footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
 </style>
 </head>
 <body>
-<main>
-  <h1>CertVerify proof checker</h1>
-  <p>Check a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data. Nothing is sent to CertVerify.</p>
-  <!-- GITHUB_LINE -->
-  <div class="pickers">
-    <label class="picker" id="receipt-zone">
-      <strong>Proof receipt (.json)</strong>
-      <input type="file" id="receipt-file" accept=".json,application/json">
-      <span class="chosen" id="receipt-name"></span>
-    </label>
-    <label class="picker" id="pdf-zone">
-      <strong>PDF (optional)</strong>
-      <input type="file" id="pdf-file" accept=".pdf,application/pdf">
-      <span class="chosen" id="pdf-name"></span>
-    </label>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
+      <span class="brand-name">CertVerify</span>
+      <span class="brand-divider" aria-hidden="true"></span>
+      <span class="brand-tool">Proof checker</span>
+    </div>
+    <a class="site-link" href="https://www.certverify.app/">certverify.app</a>
   </div>
-  <button type="button" id="check" disabled>Check</button>
-  <div id="result" role="status" aria-live="polite"></div>
+</header>
+<main>
+  <section class="hero">
+    <h1>CertVerify proof checker</h1>
+    <p>Check a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data. Nothing is sent to CertVerify.</p>
+    <ul class="trust-points">
+      <li class="trust-point">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        <div><strong>Runs in your browser</strong><span>Your files never leave this device.</span></div>
+      </li>
+      <li class="trust-point">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4a2 2 0 0 1 2 2V14"/></svg>
+        <div><strong>Public Bitcoin data</strong><span>Dates are confirmed against public Bitcoin block explorers.</span></div>
+      </li>
+      <li class="trust-point">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>
+        <div><strong>Open source</strong><span>Anyone can read the code or run it offline.</span></div>
+      </li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Check a proof receipt</h2>
+    <div class="pickers">
+      <label class="picker" id="receipt-zone">
+        <strong>Proof receipt (.json)</strong>
+        <input type="file" id="receipt-file" accept=".json,application/json">
+        <span class="chosen" id="receipt-name"></span>
+      </label>
+      <label class="picker" id="pdf-zone">
+        <strong>PDF (optional)</strong>
+        <input type="file" id="pdf-file" accept=".pdf,application/pdf">
+        <span class="chosen" id="pdf-name"></span>
+      </label>
+    </div>
+    <p class="note">Get the proof receipt on the document's verify page: open the link or scan the QR code on the document, then click "Download proof receipt".</p>
+    <button type="button" id="check" disabled>Check</button>
+    <div id="result" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="card">
+    <h2>How to check a document</h2>
+    <ol>
+      <li>Open the document's verify page (scan its QR code or open its verification link) and click "Download proof receipt".</li>
+      <li>Choose the receipt here. Add the PDF too if you have it, to confirm the file itself.</li>
+      <li>Click Check. The result appears below the form.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>What this checker confirms</h2>
+    <ul>
+      <li>The record is CertVerify's: the log summary is signed with one of CertVerify's published keys.</li>
+      <li>The record is in the public log and has not been changed since it was added.</li>
+      <li>The log existed at the date shown: its summary is anchored in the Bitcoin blockchain, and the block is checked against public block explorers (blockstream.info and mempool.space).</li>
+      <li>If you add the PDF: the file is exactly the registered one, byte for byte.</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Why you can trust the result</h2>
+    <ul>
+      <li>Nothing you check is sent to CertVerify. The check runs entirely in your browser; while it runs, the only requests go to two public Bitcoin block explorers, for block data.</li>
+      <li>It does not depend on CertVerify staying online. The receipt holds everything needed, and the proof lives in the Bitcoin blockchain.</li>
+      <li>The code is open. Read it, run it from the command line, or use it with your own Bitcoin node.<!-- TRUST_LINKS --></li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Good to know</h2>
+    <h3>What is a proof receipt?</h3>
+    <p>A small file (.json) with the document's record and the cryptographic proofs that tie it to CertVerify's public log and to Bitcoin.</p>
+    <h3>Does a valid result mean the content is true?</h3>
+    <p>No. It confirms that the file and its record are exactly as registered, by whom and when. It does not judge the content or its legal effect.</p>
+    <h3>What if a check says NOT valid?</h3>
+    <p>Do not rely on the document. Contact the issuer named on it, through contact details you find yourself, not the ones on the document.</p>
+  </section>
+
+  <footer>CertVerify proof checker · free and open source (MIT licence)<!-- FOOTER_LINKS --></footer>
 </main>
 <script>
 // The page's own script. build.mjs puts the checker's modules before it, in one scope, so
@@ -61,6 +176,16 @@ if (typeof document !== 'undefined') {
     var chosen = { receipt: null, pdf: null };
     var checkButton = document.getElementById('check');
     var resultArea = document.getElementById('result');
+
+    // The verdict banner's title and sentence for each verdict that verify() returns.
+    var VERDICTS = {
+      // The valid texts must never contain "✗", "?", "–" or "!": the browser test checks the whole
+      // result area's text against them on a valid result. The other banners may contain them.
+      valid: ['✓ Valid proof', 'The proofs in this receipt check out. Read the lines below for the document\'s status and expiry, and for any points marked to note.'],
+      invalid: ['✗ NOT valid', 'At least one check failed. Do not rely on this document; the line marked ✗ below says why.'],
+      incomplete: ['Could not check completely', 'Some checks could not be completed; the line marked ? below says why. This is not a pass.'],
+      nothing_anchored: ['Not anchored in Bitcoin yet', 'The record is in CertVerify\'s log, but the log has not been anchored in Bitcoin yet. This usually takes up to two days; download a fresh receipt from the verify page later and check it again.'],
+    };
 
     // Ed25519 through WebCrypto: null when this browser cannot check it, false for any other failure.
     function pageVerifySignature(publicKeyRaw, message, signature) {
@@ -114,6 +239,24 @@ if (typeof document !== 'undefined') {
       });
     }
 
+    // Puts the banner in as the result area's first child, after show() has added the lines.
+    function showVerdict(verdict) {
+      var texts = VERDICTS[verdict];
+      if (!texts) return;
+      var banner = document.createElement('div');
+      banner.className = 'verdict verdict-' + verdict;
+      banner.setAttribute('data-testid', 'verdict');
+      var title = document.createElement('strong');
+      title.className = 'verdict-title';
+      title.textContent = texts[0];
+      var sentence = document.createElement('p');
+      sentence.className = 'verdict-text';
+      sentence.textContent = texts[1];
+      banner.appendChild(title);
+      banner.appendChild(sentence);
+      resultArea.insertBefore(banner, resultArea.firstChild);
+    }
+
     async function runCheck() {
       if (!chosen.receipt) return;
       checkButton.disabled = true;
@@ -129,8 +272,10 @@ if (typeof document !== 'undefined') {
           verifySignature: pageVerifySignature,
         });
         show(result.lines);
+        showVerdict(result.verdict);
       } catch (err) {
         show(['✗ This receipt is NOT valid: File is not JSON.']);
+        showVerdict('invalid');
       } finally {
         checkButton.disabled = !chosen.receipt;
       }

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { buildBundle } from '../build.mjs';
 import { buildReceipt, fakeLookup, nodeVerifySignature } from './helpers.mjs';
 import { testKey } from './vectors/test-key.mjs';
+import { REPO_URL } from '../src/config.js';
 
 test('the bundled script runs with no DOM and verifies a receipt signed with the test key', async () => {
   const { script, offlineHtml, hostedHtml } = buildBundle({ extraKeys: [testKey] });
@@ -27,4 +28,19 @@ test('without extraKeys the bundle holds only the real LOG_KEYS', async () => {
   assert.ok(!script.includes(testKey.publicKey));
   assert.ok(!script.includes('LOG_KEYS.push('));
   assert.ok(!/^\s*import\s/m.test(script) && !/^export /m.test(script));
+});
+
+test('the hosted page links to the source code, the offline version and GitHub; the offline file has none of those links', () => {
+  const { offlineHtml, hostedHtml } = buildBundle();
+  const repo = REPO_URL.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const anchors = [
+    `<a href="${repo}">Source code on GitHub</a>`,
+    '<a href="certverify-checker.html">Download the offline version</a>',
+    `<a href="${repo}">GitHub</a>`,
+  ];
+  for (const anchor of anchors) {
+    assert.ok(hostedHtml.includes(anchor), `the hosted page has ${anchor}`);
+    assert.ok(!offlineHtml.includes(anchor), `the offline file does not have ${anchor}`);
+  }
+  for (const html of [hostedHtml, offlineHtml]) assert.ok(!/<!-- (TRUST_LINKS|FOOTER_LINKS|GITHUB_LINE) -->/.test(html), 'no placeholder is left');
 });

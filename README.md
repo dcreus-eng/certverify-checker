@@ -98,4 +98,4 @@ ots verify -d <root hex> head.ots
 - `node --test` runs the tests in `test/` (Merkle test vectors from Certificate Transparency, see
   `test/vectors/NOTICE.md`).
 
-Copied from `checker/` of the CertVerify repository at commit bafec2a8c4ee19cf6c0685c7a2f2cb9cd27a2b40.
+Copied from `checker/` of the CertVerify repository at commit 3b39ee8db54b6f562abe4434f9935aa790855db5.

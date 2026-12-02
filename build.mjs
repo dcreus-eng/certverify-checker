@@ -44,15 +44,21 @@ export function buildBundle(options = {}) {
   parts.push('globalThis.CertVerifyChecker = { verify, LOG_KEYS };', '// ---- page script', match[1]);
   const script = `// CertVerify proof checker. MIT licence.\n(function () {\n'use strict';\n${parts.join('\n')}\n})();\n`;
 
+  // The links after "…your own Bitcoin node." and after the footer text: on the hosted page only
+  // (the offline file shows neither). Each replacement carries its own leading space.
+  const repo = REPO_URL ? escapeHtml(REPO_URL) : '';
+  const offlineLink = '<a href="certverify-checker.html">Download the offline version</a>';
+  const trustLinks = repo ? ` <a href="${repo}">Source code on GitHub</a> · ${offlineLink}` : ` ${offlineLink}`;
+  const footerLinks = repo ? ` · <a href="${repo}">GitHub</a>` : '';
+
   const offlineHtml = page
     .replace(match[0], () => `<script>\n${script.replace(/<\/script/gi, '<\\/script')}</script>`)
-    .replace('<!-- GITHUB_LINE -->\n', '');
-  const githubLine = REPO_URL
-    ? `<p class="note">An independent copy of this checker is on GitHub: <a href="${escapeHtml(REPO_URL)}">${escapeHtml(REPO_URL)}</a></p>\n`
-    : '';
+    .replace('<!-- TRUST_LINKS -->', '')
+    .replace('<!-- FOOTER_LINKS -->', '');
   const hostedHtml = page
     .replace(match[0], () => '<script src="checker.js"></script>')
-    .replace('<!-- GITHUB_LINE -->\n', () => githubLine);
+    .replace('<!-- TRUST_LINKS -->', () => trustLinks)
+    .replace('<!-- FOOTER_LINKS -->', () => footerLinks);
   return { script, offlineHtml, hostedHtml };
 }
 
