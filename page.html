@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CertVerify proof checker</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f8fafc; --fg: #0f172a; --muted: #64748b; --panel: #ffffff; --line: #cbd5e1; --ok: #15803d; --bad: #b91c1c; --warn: #b45309; --accent: #4f46e5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1120; --fg: #e2e8f0; --muted: #94a3b8; --panel: #111827; --line: #334155; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --accent: #818cf8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 8px; }
+  p { margin: 0 0 16px; }
+  .pickers { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; margin: 24px 0 16px; }
+  @media (max-width: 560px) { .pickers { grid-template-columns: 1fr; } }
+  .picker { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 16px; background: var(--panel); cursor: pointer; min-width: 0; }
+  .picker.dragging { border-color: var(--accent); }
+  .picker strong { display: block; margin-bottom: 8px; }
+  .picker input { max-width: 100%; }
+  .picker .chosen { display: block; margin-top: 8px; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+  button { font: inherit; padding: 10px 24px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #result { margin-top: 24px; padding: 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #result:empty { display: none; }
+  #result .ok { color: var(--ok); }
+  #result .bad { color: var(--bad); }
+  #result .warn { color: var(--warn); }
+  #result .muted { color: var(--muted); }
+  .note { color: var(--muted); font-size: 0.9rem; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CertVerify proof checker</h1>
+  <p>Check a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data. Nothing is sent to CertVerify.</p>
+  <!-- GITHUB_LINE -->
+  <div class="pickers">
+    <label class="picker" id="receipt-zone">
+      <strong>Proof receipt (.json)</strong>
+      <input type="file" id="receipt-file" accept=".json,application/json">
+      <span class="chosen" id="receipt-name"></span>
+    </label>
+    <label class="picker" id="pdf-zone">
+      <strong>PDF (optional)</strong>
+      <input type="file" id="pdf-file" accept=".pdf,application/pdf">
+      <span class="chosen" id="pdf-name"></span>
+    </label>
+  </div>
+  <button type="button" id="check" disabled>Check</button>
+  <div id="result" role="status" aria-live="polite"></div>
+</main>
+<script>
+// The page's own script. build.mjs puts the checker's modules before it, in one scope, so
+// `verify`, `createExplorerLookup`, `sha256` and `LOG_KEYS` are defined here.
+if (typeof document !== 'undefined') {
+  (function () {
+    var chosen = { receipt: null, pdf: null };
+    var checkButton = document.getElementById('check');
+    var resultArea = document.getElementById('result');
+
+    // Ed25519 through WebCrypto: null when this browser cannot check it, false for any other failure.
+    function pageVerifySignature(publicKeyRaw, message, signature) {
+      return (async function () {
+        try {
+          if (!globalThis.crypto || !globalThis.crypto.subtle) return null;
+          var key = await globalThis.crypto.subtle.importKey('raw', publicKeyRaw, { name: 'Ed25519' }, false, ['verify']);
+          return await globalThis.crypto.subtle.verify('Ed25519', key, signature, message);
+        } catch (err) {
+          return err && err.name === 'NotSupportedError' ? null : false;
+        }
+      })();
+    }
+
+    function choose(kind, file) {
+      chosen[kind] = file || null;
+      document.getElementById(kind + '-name').textContent = file ? file.name : '';
+      checkButton.disabled = !chosen.receipt;
+    }
+
+    function setUpPicker(kind) {
+      var zone = document.getElementById(kind + '-zone');
+      var input = document.getElementById(kind + '-file');
+      input.addEventListener('change', function () { choose(kind, input.files && input.files[0]); });
+      zone.addEventListener('dragover', function (e) { e.preventDefault(); zone.classList.add('dragging'); });
+      zone.addEventListener('dragleave', function () { zone.classList.remove('dragging'); });
+      zone.addEventListener('drop', function (e) {
+        e.preventDefault();
+        zone.classList.remove('dragging');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) choose(kind, e.dataTransfer.files[0]);
+      });
+    }
+
+    function classFor(line) {
+      var first = line.charAt(0);
+      if (first === '✓') return 'ok';
+      if (first === '✗') return 'bad';
+      if (first === '!') return 'warn';
+      if (first === '?' || first === '–') return 'muted';
+      return '';
+    }
+
+    function show(lines) {
+      resultArea.textContent = '';
+      lines.forEach(function (line) {
+        var div = document.createElement('div');
+        div.textContent = line;
+        var cls = classFor(line);
+        if (cls) div.className = cls;
+        resultArea.appendChild(div);
+      });
+    }
+
+    async function runCheck() {
+      if (!chosen.receipt) return;
+      checkButton.disabled = true;
+      resultArea.textContent = 'Checking…';
+      try {
+        var text = await chosen.receipt.text();
+        var pdfBytes = chosen.pdf ? new Uint8Array(await chosen.pdf.arrayBuffer()) : undefined;
+        var result = await verify(text, {
+          pdfBytes: pdfBytes,
+          lookupBlock: createExplorerLookup(),
+          sha256: sha256,
+          keys: LOG_KEYS,
+          verifySignature: pageVerifySignature,
+        });
+        show(result.lines);
+      } catch (err) {
+        show(['✗ This receipt is NOT valid: File is not JSON.']);
+      } finally {
+        checkButton.disabled = !chosen.receipt;
+      }
+    }
+
+    setUpPicker('receipt');
+    setUpPicker('pdf');
+    checkButton.addEventListener('click', runCheck);
+  })();
+}
+</script>
+</body>
+</html>

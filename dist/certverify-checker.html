@@ -1,0 +1,1527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CertVerify proof checker</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f8fafc; --fg: #0f172a; --muted: #64748b; --panel: #ffffff; --line: #cbd5e1; --ok: #15803d; --bad: #b91c1c; --warn: #b45309; --accent: #4f46e5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1120; --fg: #e2e8f0; --muted: #94a3b8; --panel: #111827; --line: #334155; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --accent: #818cf8; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 8px; }
+  p { margin: 0 0 16px; }
+  .pickers { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; margin: 24px 0 16px; }
+  @media (max-width: 560px) { .pickers { grid-template-columns: 1fr; } }
+  .picker { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 16px; background: var(--panel); cursor: pointer; min-width: 0; }
+  .picker.dragging { border-color: var(--accent); }
+  .picker strong { display: block; margin-bottom: 8px; }
+  .picker input { max-width: 100%; }
+  .picker .chosen { display: block; margin-top: 8px; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+  button { font: inherit; padding: 10px 24px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #result { margin-top: 24px; padding: 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #result:empty { display: none; }
+  #result .ok { color: var(--ok); }
+  #result .bad { color: var(--bad); }
+  #result .warn { color: var(--warn); }
+  #result .muted { color: var(--muted); }
+  .note { color: var(--muted); font-size: 0.9rem; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CertVerify proof checker</h1>
+  <p>Check a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data. Nothing is sent to CertVerify.</p>
+    <div class="pickers">
+    <label class="picker" id="receipt-zone">
+      <strong>Proof receipt (.json)</strong>
+      <input type="file" id="receipt-file" accept=".json,application/json">
+      <span class="chosen" id="receipt-name"></span>
+    </label>
+    <label class="picker" id="pdf-zone">
+      <strong>PDF (optional)</strong>
+      <input type="file" id="pdf-file" accept=".pdf,application/pdf">
+      <span class="chosen" id="pdf-name"></span>
+    </label>
+  </div>
+  <button type="button" id="check" disabled>Check</button>
+  <div id="result" role="status" aria-live="polite"></div>
+</main>
+<script>
+// CertVerify proof checker. MIT licence.
+(function () {
+'use strict';
+// ---- sha256.js
+// SHA-256 (FIPS 180-4), synchronous and dependency-free, so the checker page can hash a PDF
+// without WebCrypto (which is asynchronous). The server and the command-line tool pass a faster
+// function built on node:crypto instead; both have the same shape.
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/**
+ * SHA-256 of some bytes.
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array} the 32-byte digest
+ */
+function sha256(bytes) {
+  const length = bytes.length;
+  // Message, a 0x80 byte, zero padding, then the length in bits as a 64-bit big-endian number.
+  const padded = new Uint8Array(((length + 9 + 63) >> 6) << 6);
+  padded.set(bytes);
+  padded[length] = 0x80;
+  const bitsHigh = Math.floor(length / 0x20000000);
+  const bitsLow = (length << 3) >>> 0;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, bitsHigh);
+  view.setUint32(padded.length - 4, bitsLow);
+
+  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+      const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+    for (let i = 0; i < 64; i++) {
+      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (k + s1 + ch + SHA256_K[i] + w[i]) | 0;
+      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (s0 + maj) | 0;
+      k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+    h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + k) | 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) outView.setUint32(i * 4, h[i]);
+  return out;
+}
+
+/**
+ * Lowercase hex of some bytes.
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+function bytesToHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+  return out;
+}
+
+/**
+ * Bytes of a hex string (an even number of hex digits; anything else throws).
+ * @param {string} hex
+ * @returns {Uint8Array}
+ */
+function hexToBytes(hex) {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) throw new Error('not hex');
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+// ---- canonical.js
+// Canonical JSON (RFC 8785, JSON Canonicalization Scheme) and the leaf hash of a log entry.
+// Shared by the server and the checker, so the two can never compute different hashes.
+
+
+/**
+ * Canonical JSON text of a value: object keys sorted by UTF-16 code units, no spaces, numbers
+ * and strings serialised as ECMAScript does (which is what RFC 8785 specifies).
+ * @param {unknown} value
+ * @returns {string}
+ */
+function canonicalJson(value) {
+  if (value === null) return 'null';
+  if (value === true) return 'true';
+  if (value === false) return 'false';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('canonical JSON cannot hold NaN or Infinity');
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(item => canonicalJson(item)).join(',')}]`;
+  if (typeof value === 'object') {
+    const obj = /** @type {Record<string, unknown>} */ (value);
+    const keys = Object.keys(obj).filter(k => obj[k] !== undefined).sort();
+    return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+  }
+  throw new Error('canonical JSON cannot hold this value');
+}
+
+/**
+ * UTF-8 bytes of a string.
+ * @param {string} text
+ * @returns {Uint8Array}
+ */
+function utf8Bytes(text) {
+  return new TextEncoder().encode(text);
+}
+
+/**
+ * The bytes of the canonical JSON of a value.
+ * @param {unknown} value
+ * @returns {Uint8Array}
+ */
+function canonicalBytes(value) {
+  return utf8Bytes(canonicalJson(value));
+}
+
+/**
+ * The log's leaf hash of an entry (RFC 6962): SHA-256(0x00 ‖ canonical JSON bytes), lowercase hex.
+ * The entry is hashed exactly as given, unknown extra fields included.
+ * @param {unknown} entry
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {string}
+ */
+function entryLeafHash(entry, hashFn = sha256) {
+  const body = canonicalBytes(entry);
+  const input = new Uint8Array(body.length + 1);
+  input[0] = 0x00;
+  input.set(body, 1);
+  return bytesToHex(hashFn(input));
+}
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Decodes standard base64 with padding; null when the text is not exactly that.
+ * @param {unknown} text
+ * @returns {Uint8Array | null}
+ */
+function base64ToBytes(text) {
+  if (typeof text !== 'string' || text.length % 4 !== 0) return null;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) return null;
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((text.length / 4) * 3 - padding);
+  let o = 0;
+  for (let i = 0; i < text.length; i += 4) {
+    const n = (BASE64_ALPHABET.indexOf(text[i]) << 18) | (BASE64_ALPHABET.indexOf(text[i + 1]) << 12)
+      | ((text[i + 2] === '=' ? 0 : BASE64_ALPHABET.indexOf(text[i + 2])) << 6) | (text[i + 3] === '=' ? 0 : BASE64_ALPHABET.indexOf(text[i + 3]));
+    if (o < out.length) out[o++] = (n >> 16) & 0xff;
+    if (o < out.length) out[o++] = (n >> 8) & 0xff;
+    if (o < out.length) out[o++] = n & 0xff;
+  }
+  return out;
+}
+
+/**
+ * Standard base64 with padding.
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+function bytesToBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0);
+    out += BASE64_ALPHABET[(n >> 18) & 63] + BASE64_ALPHABET[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_ALPHABET[(n >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[n & 63] : '=';
+  }
+  return out;
+}
+
+// ---- merkle.js
+// The log's Merkle tree, exactly as RFC 6962 section 2.1 (Certificate Transparency) defines it:
+// leaf hash = SHA-256(0x00 ‖ entry), inner node = SHA-256(0x01 ‖ left ‖ right), with inclusion
+// and consistency proofs. Shared by the server and the checker.
+
+
+/**
+ * Hash of an inner node.
+ * @param {Uint8Array} left
+ * @param {Uint8Array} right
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {Uint8Array}
+ */
+function merkleNodeHash(left, right, hashFn = sha256) {
+  const input = new Uint8Array(1 + left.length + right.length);
+  input[0] = 0x01;
+  input.set(left, 1);
+  input.set(right, 1 + left.length);
+  return hashFn(input);
+}
+
+/**
+ * Hash of a leaf from its raw bytes.
+ * @param {Uint8Array} data
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {Uint8Array}
+ */
+function merkleLeafHash(data, hashFn = sha256) {
+  const input = new Uint8Array(1 + data.length);
+  input[0] = 0x00;
+  input.set(data, 1);
+  return hashFn(input);
+}
+
+/**
+ * The tree's levels for the given leaf hashes: level 0 is the leaves, each next level pairs the one
+ * below, and an unpaired last node moves up unchanged. The complete subtrees this holds are exactly
+ * RFC 6962's, and the single node of the top level is the root.
+ * @param {Uint8Array[]} leaves
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {Uint8Array[][]}
+ */
+function merkleLevels(leaves, hashFn = sha256) {
+  if (leaves.length === 0) throw new Error('an empty tree has no levels');
+  const levels = [leaves.slice()];
+  while (levels[levels.length - 1].length > 1) {
+    const below = levels[levels.length - 1];
+    const level = [];
+    for (let i = 0; i + 1 < below.length; i += 2) level.push(merkleNodeHash(below[i], below[i + 1], hashFn));
+    if (below.length % 2 === 1) level.push(below[below.length - 1]);
+    levels.push(level);
+  }
+  return levels;
+}
+
+/**
+ * The root of a tree from its levels.
+ * @param {Uint8Array[][]} levels
+ * @returns {Uint8Array}
+ */
+function merkleRootOfLevels(levels) {
+  return levels[levels.length - 1][0];
+}
+
+/**
+ * The root (Merkle tree hash) of the given leaf hashes.
+ * @param {Uint8Array[]} leaves
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {Uint8Array}
+ */
+function merkleRoot(leaves, hashFn = sha256) {
+  if (leaves.length === 0) return hashFn(new Uint8Array(0));
+  return merkleRootOfLevels(merkleLevels(leaves, hashFn));
+}
+
+/**
+ * The inclusion proof (RFC 6962 PATH) of leaf `index` in the tree the levels describe.
+ * @param {Uint8Array[][]} levels
+ * @param {number} index
+ * @returns {Uint8Array[]}
+ */
+function merkleInclusionProof(levels, index) {
+  if (!Number.isInteger(index) || index < 0 || index >= levels[0].length) throw new Error('index outside the tree');
+  const proof = [];
+  let i = index;
+  for (let k = 0; k < levels.length - 1; k++) {
+    const sibling = i ^ 1;
+    if (sibling < levels[k].length) proof.push(levels[k][sibling]);
+    i >>= 1;
+  }
+  return proof;
+}
+
+/** Largest power of two strictly smaller than n (n ≥ 2). */
+function merkleSplit(n) {
+  let k = 1;
+  while (k * 2 < n) k *= 2;
+  return k;
+}
+
+/** Hash of the leaves [start, end) from the levels of a tree that contains them. */
+function merkleRangeHash(levels, start, end, hashFn) {
+  const n = end - start;
+  if ((n & (n - 1)) === 0 && start % n === 0) {
+    const level = Math.log2(n);
+    return levels[level][start / n];
+  }
+  const k = merkleSplit(n);
+  return merkleNodeHash(merkleRangeHash(levels, start, start + k, hashFn), merkleRangeHash(levels, start + k, end, hashFn), hashFn);
+}
+
+/**
+ * The consistency proof (RFC 6962 PROOF) that the tree of size `first` is a prefix of the tree of
+ * size `second`. `levels` must describe a tree of at least `second` leaves (complete subtrees of a
+ * bigger tree are the same nodes).
+ * @param {Uint8Array[][]} levels
+ * @param {number} first
+ * @param {number} second
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {Uint8Array[]}
+ */
+function merkleConsistencyProof(levels, first, second, hashFn = sha256) {
+  if (!(Number.isInteger(first) && Number.isInteger(second) && first >= 1 && first <= second && second <= levels[0].length)) {
+    throw new Error('sizes outside the tree');
+  }
+  const proof = [];
+  const subproof = (m, start, end, complete) => {
+    const n = end - start;
+    if (m === n) {
+      if (!complete) proof.push(merkleRangeHash(levels, start, end, hashFn));
+      return;
+    }
+    const k = merkleSplit(n);
+    if (m <= k) {
+      subproof(m, start, start + k, complete);
+      proof.push(merkleRangeHash(levels, start + k, end, hashFn));
+    } else {
+      subproof(m - k, start + k, end, false);
+      proof.push(merkleRangeHash(levels, start, start + k, hashFn));
+    }
+  };
+  if (first < second) subproof(first, 0, second, true);
+  return proof;
+}
+
+/** Whether two byte arrays are equal. */
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Verifies an inclusion proof (RFC 9162 section 2.1.3.2, the same algorithm as RFC 6962).
+ * @param {number} index
+ * @param {number} size
+ * @param {Uint8Array} leafHash
+ * @param {Uint8Array[]} proof
+ * @param {Uint8Array} root
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {boolean}
+ */
+function merkleVerifyInclusion(index, size, leafHash, proof, root, hashFn = sha256) {
+  if (!(Number.isInteger(index) && Number.isInteger(size) && index >= 0 && index < size)) return false;
+  let fn = index;
+  let sn = size - 1;
+  let r = leafHash;
+  for (const p of proof) {
+    if (sn === 0) return false;
+    if (fn % 2 === 1 || fn === sn) {
+      r = merkleNodeHash(p, r, hashFn);
+      if (fn % 2 === 0) {
+        while (fn % 2 === 0 && fn !== 0) { fn = Math.floor(fn / 2); sn = Math.floor(sn / 2); }
+      }
+    } else {
+      r = merkleNodeHash(r, p, hashFn);
+    }
+    fn = Math.floor(fn / 2);
+    sn = Math.floor(sn / 2);
+  }
+  return sn === 0 && bytesEqual(r, root);
+}
+
+/**
+ * Verifies a consistency proof (RFC 9162 section 2.1.4.2).
+ * @param {number} first
+ * @param {number} second
+ * @param {Uint8Array} firstRoot
+ * @param {Uint8Array} secondRoot
+ * @param {Uint8Array[]} proof
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {boolean}
+ */
+function merkleVerifyConsistency(first, second, firstRoot, secondRoot, proof, hashFn = sha256) {
+  if (!(Number.isInteger(first) && Number.isInteger(second) && first >= 1 && first <= second)) return false;
+  if (first === second) return proof.length === 0 && bytesEqual(firstRoot, secondRoot);
+  if (proof.length === 0) return false;
+  let path = proof.slice();
+  if ((first & (first - 1)) === 0) path = [firstRoot, ...path];
+  let fn = first - 1;
+  let sn = second - 1;
+  while (fn % 2 === 1) { fn = Math.floor(fn / 2); sn = Math.floor(sn / 2); }
+  let fr = path[0];
+  let sr = path[0];
+  for (const c of path.slice(1)) {
+    if (sn === 0) return false;
+    if (fn % 2 === 1 || fn === sn) {
+      fr = merkleNodeHash(c, fr, hashFn);
+      sr = merkleNodeHash(c, sr, hashFn);
+      if (fn % 2 === 0) {
+        while (fn % 2 === 0 && fn !== 0) { fn = Math.floor(fn / 2); sn = Math.floor(sn / 2); }
+      }
+    } else {
+      sr = merkleNodeHash(sr, c, hashFn);
+    }
+    fn = Math.floor(fn / 2);
+    sn = Math.floor(sn / 2);
+  }
+  return sn === 0 && bytesEqual(fr, firstRoot) && bytesEqual(sr, secondRoot);
+}
+
+/**
+ * Hex form of a list of hashes.
+ * @param {Uint8Array[]} hashes
+ * @returns {string[]}
+ */
+function hashesToHex(hashes) {
+  return hashes.map(h => bytesToHex(h));
+}
+
+/**
+ * Hashes from their hex form.
+ * @param {string[]} hexes
+ * @returns {Uint8Array[]}
+ */
+function hexToHashes(hexes) {
+  return hexes.map(h => hexToBytes(h));
+}
+
+// ---- ots.js
+// A small, dependency-free implementation of the parts of the OpenTimestamps proof format the
+// log uses, compatible with the official tools: detached .ots files (header, SHA-256 file digest,
+// timestamp tree) and the bare timestamps calendars answer with. Shared by the server and the
+// checker.
+//
+// Parse first, then judge: a file that does not parse is malformed wherever the problem is. All
+// eight operations of the official format are parsed; only append, prepend, SHA-256 and reverse
+// are executed. A proof holding any of the other four is "unsupported".
+
+
+/** The header of a detached .ots file. */
+const OTS_MAGIC = new Uint8Array([
+  0x00, 0x4f, 0x70, 0x65, 0x6e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x73, 0x00,
+  0x00, 0x50, 0x72, 0x6f, 0x6f, 0x66, 0x00, 0xbf, 0x89, 0xe2, 0xe8, 0x84, 0xe8, 0x92, 0x94,
+]);
+const OTS_BITCOIN_TAG = new Uint8Array([0x05, 0x88, 0x96, 0x0d, 0x73, 0xd7, 0x19, 0x01]);
+const OTS_PENDING_TAG = new Uint8Array([0x83, 0xdf, 0xe3, 0x0d, 0x2e, 0xf9, 0x0c, 0x8e]);
+
+const OTS_OP_APPEND = 0xf0;
+const OTS_OP_PREPEND = 0xf1;
+const OTS_OP_REVERSE = 0xf2;
+const OTS_OP_SHA256 = 0x08;
+const OTS_BINARY_OPS = [OTS_OP_APPEND, OTS_OP_PREPEND];
+const OTS_UNARY_OPS = [0x02, 0x03, OTS_OP_SHA256, 0x67, OTS_OP_REVERSE, 0xf3];
+/** Parsed but never executed: SHA-1, RIPEMD-160, Keccak-256, hexlify. */
+const OTS_UNSUPPORTED_OPS = [0x02, 0x03, 0x67, 0xf3];
+
+/**
+ * @typedef {{ kind: 'att', tag: Uint8Array, payload: Uint8Array, height?: number, url?: string }} OtsAttestation
+ * @typedef {{ kind: 'op', tag: number, arg: Uint8Array | null, child: OtsNode }} OtsOperation
+ * @typedef {{ items: Array<OtsAttestation | OtsOperation> }} OtsNode
+ */
+
+class OtsMalformedError extends Error {}
+
+function otsSameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function otsReader(bytes) {
+  let pos = 0;
+  const reader = {
+    atEnd: () => pos === bytes.length,
+    byte() {
+      if (pos >= bytes.length) throw new OtsMalformedError('ends early');
+      return bytes[pos++];
+    },
+    bytes(n) {
+      if (pos + n > bytes.length) throw new OtsMalformedError('ends early');
+      const out = bytes.slice(pos, pos + n);
+      pos += n;
+      return out;
+    },
+    varuint() {
+      let value = 0;
+      let factor = 1;
+      for (;;) {
+        const b = reader.byte();
+        value += (b & 0x7f) * factor;
+        if (!(b & 0x80)) break;
+        factor *= 128;
+        if (factor > 2 ** 56) throw new OtsMalformedError('varint too long');
+      }
+      return value;
+    },
+    varbytes() {
+      return reader.bytes(reader.varuint());
+    },
+  };
+  return reader;
+}
+
+function otsParseAttestation(r) {
+  const tag = r.bytes(8);
+  const payload = r.varbytes();
+  /** @type {OtsAttestation} */
+  const att = { kind: 'att', tag, payload };
+  if (otsSameBytes(tag, OTS_BITCOIN_TAG)) {
+    const p = otsReader(payload);
+    att.height = p.varuint();
+    if (!p.atEnd()) throw new OtsMalformedError('bytes left over in attestation');
+  } else if (otsSameBytes(tag, OTS_PENDING_TAG)) {
+    const p = otsReader(payload);
+    const url = p.varbytes();
+    if (!p.atEnd()) throw new OtsMalformedError('bytes left over in attestation');
+    att.url = new TextDecoder().decode(url);
+  }
+  return att;
+}
+
+function otsParseItem(r, tag) {
+  if (tag === 0x00) return otsParseAttestation(r);
+  if (OTS_BINARY_OPS.includes(tag)) {
+    const arg = r.varbytes();
+    return { kind: 'op', tag, arg, child: otsParseNode(r) };
+  }
+  if (OTS_UNARY_OPS.includes(tag)) return { kind: 'op', tag, arg: null, child: otsParseNode(r) };
+  throw new OtsMalformedError('unknown operation');
+}
+
+function otsParseNode(r) {
+  const items = [];
+  let tag = r.byte();
+  while (tag === 0xff) {
+    items.push(otsParseItem(r, r.byte()));
+    tag = r.byte();
+  }
+  items.push(otsParseItem(r, tag));
+  return { items };
+}
+
+/**
+ * Parses a detached .ots file.
+ * @param {Uint8Array} bytes
+ * @returns {{ ok: true, digest: Uint8Array, tree: OtsNode } | { ok: false }}
+ */
+function otsParseFile(bytes) {
+  try {
+    const r = otsReader(bytes);
+    if (!otsSameBytes(r.bytes(OTS_MAGIC.length), OTS_MAGIC)) return { ok: false };
+    if (r.varuint() !== 1) return { ok: false };
+    if (r.byte() !== OTS_OP_SHA256) return { ok: false };
+    const digest = r.bytes(32);
+    const tree = otsParseNode(r);
+    if (!r.atEnd()) return { ok: false };
+    return { ok: true, digest, tree };
+  } catch (err) {
+    if (err instanceof OtsMalformedError) return { ok: false };
+    throw err;
+  }
+}
+
+/**
+ * Parses a bare timestamp (what calendars answer, without the file header).
+ * @param {Uint8Array} bytes
+ * @returns {{ ok: true, tree: OtsNode } | { ok: false }}
+ */
+function otsParseTimestamp(bytes) {
+  try {
+    const r = otsReader(bytes);
+    const tree = otsParseNode(r);
+    if (!r.atEnd()) return { ok: false };
+    return { ok: true, tree };
+  } catch (err) {
+    if (err instanceof OtsMalformedError) return { ok: false };
+    throw err;
+  }
+}
+
+function otsVaruintBytes(value) {
+  const out = [];
+  let v = value;
+  do {
+    let b = v % 128;
+    v = Math.floor(v / 128);
+    if (v > 0) b |= 0x80;
+    out.push(b);
+  } while (v > 0);
+  return out;
+}
+
+function otsWriteNode(node, out) {
+  if (node.items.length === 0) throw new Error('an empty timestamp cannot be written');
+  node.items.forEach((item, i) => {
+    if (i < node.items.length - 1) out.push(0xff);
+    if (item.kind === 'att') {
+      out.push(0x00, ...item.tag, ...otsVaruintBytes(item.payload.length), ...item.payload);
+    } else {
+      out.push(item.tag);
+      if (item.arg) out.push(...otsVaruintBytes(item.arg.length), ...item.arg);
+      otsWriteNode(item.child, out);
+    }
+  });
+}
+
+/**
+ * Writes a bare timestamp.
+ * @param {OtsNode} tree
+ * @returns {Uint8Array}
+ */
+function otsWriteTimestamp(tree) {
+  const out = [];
+  otsWriteNode(tree, out);
+  return Uint8Array.from(out);
+}
+
+/**
+ * Writes a detached .ots file for a SHA-256 digest.
+ * @param {Uint8Array} digest
+ * @param {OtsNode} tree
+ * @returns {Uint8Array}
+ */
+function otsWriteFile(digest, tree) {
+  const out = [...OTS_MAGIC, 0x01, OTS_OP_SHA256, ...digest];
+  otsWriteNode(tree, out);
+  return Uint8Array.from(out);
+}
+
+/**
+ * A Bitcoin attestation for a block height.
+ * @param {number} height
+ * @returns {OtsAttestation}
+ */
+function otsBitcoinAttestation(height) {
+  return { kind: 'att', tag: OTS_BITCOIN_TAG.slice(), payload: Uint8Array.from(otsVaruintBytes(height)), height };
+}
+
+/**
+ * A pending attestation naming a calendar URL.
+ * @param {string} url
+ * @returns {OtsAttestation}
+ */
+function otsPendingAttestation(url) {
+  const bytes = new TextEncoder().encode(url);
+  return { kind: 'att', tag: OTS_PENDING_TAG.slice(), payload: Uint8Array.from([...otsVaruintBytes(bytes.length), ...bytes]), url };
+}
+
+/**
+ * Whether the proof contains an operation that is parsed but not executed.
+ * @param {OtsNode} tree
+ * @returns {boolean}
+ */
+function otsHasUnsupported(tree) {
+  return tree.items.some(item => item.kind === 'op' && (OTS_UNSUPPORTED_OPS.includes(item.tag) || otsHasUnsupported(item.child)));
+}
+
+function otsExecute(tag, arg, msg, hashFn) {
+  if (tag === OTS_OP_APPEND) {
+    const out = new Uint8Array(msg.length + arg.length);
+    out.set(msg);
+    out.set(arg, msg.length);
+    return out;
+  }
+  if (tag === OTS_OP_PREPEND) {
+    const out = new Uint8Array(msg.length + arg.length);
+    out.set(arg);
+    out.set(msg, arg.length);
+    return out;
+  }
+  if (tag === OTS_OP_SHA256) return hashFn(msg);
+  if (tag === OTS_OP_REVERSE) return msg.slice().reverse();
+  throw new Error('unsupported operation');
+}
+
+/**
+ * Every attestation of a proof, in proof order (depth-first, in the order of the serialised proof),
+ * with the message reached at its node. The proof must hold only supported operations.
+ * @param {OtsNode} tree
+ * @param {Uint8Array} digest the message at the root
+ * @param {(bytes: Uint8Array) => Uint8Array} [hashFn]
+ * @returns {Array<{ type: 'bitcoin' | 'pending' | 'unknown', height?: number, url?: string, msg: Uint8Array, node: OtsNode, item: OtsAttestation }>}
+ */
+function otsAttestations(tree, digest, hashFn = sha256) {
+  const out = [];
+  const walk = (node, msg) => {
+    for (const item of node.items) {
+      if (item.kind === 'att') {
+        const type = otsSameBytes(item.tag, OTS_BITCOIN_TAG) ? 'bitcoin' : otsSameBytes(item.tag, OTS_PENDING_TAG) ? 'pending' : 'unknown';
+        out.push({ type, height: item.height, url: item.url, msg, node, item });
+      } else {
+        walk(item.child, otsExecute(item.tag, item.arg, msg, hashFn));
+      }
+    }
+  };
+  walk(tree, digest);
+  return out;
+}
+
+/**
+ * The Merkle root (display order, lowercase hex, as explorers show it) that a Bitcoin attestation's
+ * message claims: the message is the root in internal byte order, the reverse of the display order.
+ * @param {Uint8Array} msg
+ * @returns {string}
+ */
+function otsBitcoinRootHex(msg) {
+  return bytesToHex(msg.slice().reverse());
+}
+
+function otsCloneItem(item) {
+  if (item.kind === 'att') return { ...item, tag: item.tag.slice(), payload: item.payload.slice() };
+  return { kind: 'op', tag: item.tag, arg: item.arg ? item.arg.slice() : null, child: otsCloneNode(item.child) };
+}
+
+/**
+ * A deep copy of a proof tree.
+ * @param {OtsNode} node
+ * @returns {OtsNode}
+ */
+function otsCloneNode(node) {
+  return { items: node.items.map(otsCloneItem) };
+}
+
+/**
+ * Merges `source` into `target` (both trees starting at the same message), as the official
+ * library does: an operation already present (same tag and argument) is merged recursively, a new
+ * one is added; an attestation (same type and payload) is kept once.
+ * @param {OtsNode} target
+ * @param {OtsNode} source
+ */
+function otsMerge(target, source) {
+  for (const item of source.items) {
+    if (item.kind === 'att') {
+      if (!target.items.some(t => t.kind === 'att' && otsSameBytes(t.tag, item.tag) && otsSameBytes(t.payload, item.payload))) {
+        target.items.push(otsCloneItem(item));
+      }
+    } else {
+      const same = target.items.find(t => t.kind === 'op' && t.tag === item.tag
+        && ((t.arg === null && item.arg === null) || (t.arg !== null && item.arg !== null && otsSameBytes(t.arg, item.arg))));
+      if (same && same.kind === 'op') otsMerge(same.child, item.child);
+      else target.items.push(otsCloneItem(item));
+    }
+  }
+}
+
+/**
+ * Pruning: removes the given items (an operation with its whole subtree, or a single attestation),
+ * then every operation whose subtree has become empty, walking up towards the root. Returns false
+ * when nothing is left of the proof.
+ * @param {OtsNode} tree
+ * @param {Set<object>} remove
+ * @returns {boolean}
+ */
+function otsPrune(tree, remove) {
+  const walk = (node) => {
+    node.items = node.items.filter(item => {
+      if (remove.has(item)) return false;
+      if (item.kind === 'op') {
+        walk(item.child);
+        return item.child.items.length > 0;
+      }
+      return true;
+    });
+  };
+  walk(tree);
+  return tree.items.length > 0;
+}
+
+/**
+ * Removes every branch holding an operation that is parsed but not executed. Returns false when
+ * nothing is left of the proof.
+ * @param {OtsNode} tree
+ * @returns {boolean}
+ */
+function otsRemoveUnsupported(tree) {
+  const remove = new Set();
+  const walk = (node) => {
+    for (const item of node.items) {
+      if (item.kind !== 'op') continue;
+      if (OTS_UNSUPPORTED_OPS.includes(item.tag)) remove.add(item);
+      else walk(item.child);
+    }
+  };
+  walk(tree);
+  return otsPrune(tree, remove);
+}
+
+// ---- explorers.js
+// Where the checker gets Bitcoin block data: the two public explorers (the Esplora API both
+// offer), or, in the command-line tool only, the person's own Bitcoin node over RPC. Each source's
+// answer is classified as found, missing or error; verify.js combines them. These functions never
+// reject: every failure becomes an `error` result.
+
+const EXPLORER_SOURCES = [
+  { source: 'blockstream.info', site: 'https://blockstream.info' },
+  { source: 'mempool.space', site: 'https://mempool.space' },
+];
+const EXPLORER_TIMEOUT_MS = 10000;
+
+/**
+ * @typedef {{ source: string, status: 'found', hash: string, merkleRoot: string, time: number }
+ *   | { source: string, status: 'missing' }
+ *   | { source: string, status: 'error', reason: string }} BlockResult
+ */
+
+async function explorerFetch(fetchImpl, url, init) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = setTimeout(() => controller && controller.abort(), EXPLORER_TIMEOUT_MS);
+  try {
+    return await fetchImpl(url, { ...(init || {}), ...(controller ? { signal: controller.signal } : {}) });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * One explorer's answer about the block at a height.
+ * @param {typeof fetch} fetchImpl
+ * @param {{ source: string, site: string }} explorer
+ * @param {number} height
+ * @returns {Promise<BlockResult>}
+ */
+async function explorerLookup(fetchImpl, explorer, height) {
+  const source = explorer.source;
+  if (!Number.isInteger(height) || height < 0) return { source, status: 'missing' };
+  try {
+    const first = await explorerFetch(fetchImpl, `${explorer.site}/api/block-height/${height}`);
+    if (first.status === 404) return { source, status: 'missing' };
+    if (first.status !== 200) return { source, status: 'error', reason: `HTTP ${first.status}` };
+    const hash = String(await first.text()).trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(hash)) return { source, status: 'error', reason: 'unreadable block hash' };
+    const second = await explorerFetch(fetchImpl, `${explorer.site}/api/block/${hash}`);
+    if (second.status !== 200) return { source, status: 'error', reason: `HTTP ${second.status} for the block` };
+    const block = await second.json();
+    if (!block || typeof block.merkle_root !== 'string' || !/^[0-9a-fA-F]{64}$/.test(block.merkle_root)
+      || typeof block.timestamp !== 'number' || !Number.isFinite(block.timestamp)) {
+      return { source, status: 'error', reason: 'unreadable block' };
+    }
+    return { source, status: 'found', hash: hash.toLowerCase(), merkleRoot: block.merkle_root.toLowerCase(), time: block.timestamp };
+  } catch (err) {
+    return { source, status: 'error', reason: String((err && err.message) || err) };
+  }
+}
+
+/**
+ * A `lookupBlock(height)` that asks both public explorers.
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {(height: number) => Promise<BlockResult[]>}
+ */
+function createExplorerLookup(fetchImpl) {
+  const f = fetchImpl || globalThis.fetch.bind(globalThis);
+  return (height) => Promise.all(EXPLORER_SOURCES.map(explorer => explorerLookup(f, explorer, height)));
+}
+
+async function nodeCall(fetchImpl, url, authorization, method, params) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (authorization) headers.Authorization = authorization;
+  const res = await explorerFetch(fetchImpl, url, {
+    method: 'POST', headers, body: JSON.stringify({ jsonrpc: '1.0', id: 'certverify', method, params }),
+  });
+  let body = null;
+  try { body = await res.json(); } catch { body = null; }
+  return { status: res.status, body };
+}
+
+/**
+ * A `lookupBlock(height)` that asks the person's own Bitcoin node (Bitcoin Core RPC:
+ * getblockhash, then getblockheader). The node is then the only source.
+ * @param {{ url: string, authorization?: string, fetchImpl?: typeof fetch }} options
+ * @returns {(height: number) => Promise<BlockResult[]>}
+ */
+function createNodeLookup(options) {
+  const f = options.fetchImpl || globalThis.fetch.bind(globalThis);
+  return async (height) => {
+    const source = 'node';
+    if (!Number.isInteger(height) || height < 0) return [{ source, status: 'missing' }];
+    try {
+      const first = await nodeCall(f, options.url, options.authorization, 'getblockhash', [height]);
+      if (first.body && first.body.error && first.body.error.code === -8) return [{ source, status: 'missing' }];
+      if (first.status !== 200 || !first.body || first.body.error || typeof first.body.result !== 'string' || !/^[0-9a-fA-F]{64}$/.test(first.body.result)) {
+        return [{ source, status: 'error', reason: `getblockhash failed (HTTP ${first.status})` }];
+      }
+      const hash = first.body.result.toLowerCase();
+      const second = await nodeCall(f, options.url, options.authorization, 'getblockheader', [hash, true]);
+      const header = second.body && second.body.result;
+      if (second.status !== 200 || !header || second.body.error || typeof header.merkleroot !== 'string'
+        || !/^[0-9a-fA-F]{64}$/.test(header.merkleroot) || typeof header.time !== 'number') {
+        return [{ source, status: 'error', reason: `getblockheader failed (HTTP ${second.status})` }];
+      }
+      return [{ source, status: 'found', hash, merkleRoot: header.merkleroot.toLowerCase(), time: header.time }];
+    } catch (err) {
+      return [{ source, status: 'error', reason: String((err && err.message) || err) }];
+    }
+  };
+}
+
+// ---- verify.js
+// Checks a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data.
+// `verify()` owns every line of the result; the page and the command-line tool only print them.
+//
+// Checks per record: (1) the PDF matches it, (2) the receipt's entries are consistent; then per
+// entry: (3) its contents match its fingerprint, (4) it is in its log summary, (5) the summary's
+// OpenTimestamps proof is for that summary, (6) a Bitcoin block confirms it, (7) the summary is
+// signed by CertVerify with a key valid at that time.
+
+
+const VERIFY_FORMAT = 'certverify-proof/1';
+const VERIFY_TYPES = ['registered', 'revoked', 'restored', 'expiry_changed'];
+const VERIFY_DAY_MS = 24 * 60 * 60 * 1000;
+const VERIFY_CLOSING = 'This proof covers the entries it contains. Newer changes may exist: check the document on certverify.app or download a fresh receipt.';
+const VERIFY_UNKNOWN_KEY = 'signed with a key this checker does not know; download the latest checker';
+const VERIFY_NO_ED25519 = 'this browser cannot check signatures; use the command-line checker';
+
+const verifyIsObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const verifyHas = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const verifyIsText = (v) => typeof v === 'string' && v.length > 0;
+const verifyIsHex64 = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+const verifyIsIso = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v);
+const verifyIsIndex = (v) => Number.isInteger(v) && v >= 0;
+const verifyDay = (unixSeconds) => new Date(unixSeconds * 1000).toISOString().slice(0, 10);
+
+/**
+ * The first schema problem of a record, as a path text (`records[0].entries[1].head.root is
+ * invalid`), or null. Fields are checked in one fixed order.
+ */
+function verifyRecordSchema(rec, r) {
+  const base = `records[${r}]`;
+  if (!verifyIsObject(rec)) return `${base} is invalid`;
+  const field = (obj, path, key, ok) => {
+    if (!verifyHas(obj, key)) return `${path}.${key} is missing`;
+    return ok(obj[key]) ? null : `${path}.${key} is invalid`;
+  };
+  let problem = field(rec, base, 'recordId', verifyIsText)
+    || field(rec, base, 'fileHash', v => v === '' || verifyIsHex64(v))
+    || field(rec, base, 'entries', v => Array.isArray(v) && v.length > 0);
+  if (problem) return problem;
+  for (let j = 0; j < rec.entries.length; j++) {
+    const item = rec.entries[j];
+    const ip = `${base}.entries[${j}]`;
+    if (!verifyIsObject(item)) return `${ip} is invalid`;
+    problem = field(item, ip, 'index', verifyIsIndex)
+      || field(item, ip, 'leafHash', verifyIsHex64)
+      || field(item, ip, 'inclusionProof', Array.isArray);
+    if (problem) return problem;
+    for (let k = 0; k < item.inclusionProof.length; k++) {
+      if (!verifyIsHex64(item.inclusionProof[k])) return `${ip}.inclusionProof[${k}] is invalid`;
+    }
+    problem = field(item, ip, 'ots', v => base64ToBytes(v) !== null);
+    if (problem) return problem;
+    if (!verifyHas(item, 'head')) return `${ip}.head is missing`;
+    if (!verifyIsObject(item.head)) return `${ip}.head is invalid`;
+    const hp = `${ip}.head`;
+    problem = field(item.head, hp, 'size', v => Number.isInteger(v) && v >= 1 && v > item.index)
+      || field(item.head, hp, 'root', verifyIsHex64)
+      || field(item.head, hp, 'createdAt', verifyIsIso)
+      || field(item.head, hp, 'keyId', v => typeof v === 'string' && /^[0-9a-f]{8}$/.test(v))
+      || field(item.head, hp, 'signature', v => { const b = base64ToBytes(v); return b !== null && b.length === 64; });
+    if (problem) return problem;
+    if (!verifyHas(item, 'entry')) return `${ip}.entry is missing`;
+    if (!verifyIsObject(item.entry)) return `${ip}.entry is invalid`;
+    const e = item.entry;
+    const ep = `${ip}.entry`;
+    problem = field(e, ep, 'v', v => v === 1)
+      || field(e, ep, 'type', v => VERIFY_TYPES.includes(v))
+      || field(e, ep, 'recordId', verifyIsText)
+      || field(e, ep, 'code', verifyIsText)
+      || field(e, ep, 'fileHash', v => v === '' || verifyIsHex64(v))
+      || field(e, ep, 'recordedAt', v => v === null || verifyIsIso(v))
+      || field(e, ep, 'nonce', v => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v));
+    if (problem) return problem;
+    // Present (a date or null) in `registered` and `expiry_changed`, absent in the others; a wrong
+    // presence is invalid.
+    const carries = e.type === 'registered' || e.type === 'expiry_changed';
+    if (carries !== verifyHas(e, 'expirationDate')) return `${ep}.expirationDate is invalid`;
+    if (carries && !(e.expirationDate === null || (typeof e.expirationDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.expirationDate)))) {
+      return `${ep}.expirationDate is invalid`;
+    }
+  }
+  return null;
+}
+
+/** Check 2 after the schema: the first failing rule, in the one precedence order, or null. */
+function verifyRecordConsistency(rec, code, seenIds, seenIndexes) {
+  const entries = rec.entries;
+  if (seenIds.has(rec.recordId)) return `Record id ${rec.recordId} appears twice`;
+  if (entries.some(it => it.entry.code !== code)) return 'Entry code does not match the receipt code';
+  if (entries.some(it => it.entry.recordId !== rec.recordId || it.entry.fileHash !== rec.fileHash)) return 'Entry record id or fingerprint does not match its record';
+  const registered = entries.filter(it => it.entry.type === 'registered').length;
+  if (registered === 0) return 'Record has no registered entry';
+  if (registered > 1) return 'Record has more than one registered entry';
+  if (entries[0].entry.type !== 'registered') return 'Registered entry is not first';
+  const here = new Set();
+  for (const it of entries) {
+    if (seenIndexes.has(it.index) || here.has(it.index)) return `Log index ${it.index} appears twice`;
+    here.add(it.index);
+  }
+  for (let j = 1; j < entries.length; j++) {
+    if (!(entries[j].index > entries[j - 1].index)) return 'Entries are not in ascending order';
+  }
+  return null;
+}
+
+/** SHA-256 of each earlier revision of a PDF (a prefix ending at a %%EOF marker), as the check page does. */
+function verifyEarlierRevisionHashes(bytes, hashFn) {
+  const out = new Set();
+  const ends = [];
+  for (let i = 0; i + 5 <= bytes.length && ends.length < 20; i++) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x25 && bytes[i + 2] === 0x45 && bytes[i + 3] === 0x4f && bytes[i + 4] === 0x46) {
+      let end = i + 5;
+      ends.push(end);
+      if (bytes[end] === 0x0d) end++;
+      if (bytes[end] === 0x0a) end++;
+      if (end !== i + 5) ends.push(end);
+    }
+  }
+  for (const end of ends) {
+    if (end >= bytes.length) continue;
+    out.add(bytesToHex(hashFn(bytes.subarray(0, end))));
+  }
+  return out;
+}
+
+/**
+ * Combines the sources' answers about one Bitcoin attestation (the one combining rule).
+ * @returns {{ kind: 'pass' | 'pass-one' | 'mismatch' | 'nosuch' | 'disagree' | 'couldnot', time?: number, reason?: string }}
+ */
+function verifyJudgeBlock(results, expectedRoot) {
+  const list = Array.isArray(results) ? results.filter(r => r && typeof r === 'object') : [];
+  const found = list.filter(r => r.status === 'found');
+  const missing = list.filter(r => r.status === 'missing').length;
+  const errors = list.length - found.length - missing;
+  if (found.length > 0) {
+    const roots = new Set(found.map(r => String(r.merkleRoot).toLowerCase()));
+    if (roots.size > 1) return { kind: 'disagree' };
+    if (!roots.has(expectedRoot)) return { kind: 'mismatch' };
+    const preferred = found.find(r => r.source === 'blockstream.info') || found[0];
+    const single = found.length === 1 && list.length > 1;
+    return { kind: single ? 'pass-one' : 'pass', time: Number(preferred.time) };
+  }
+  if (list.length === 1 && list[0].source === 'node') {
+    return missing === 1 ? { kind: 'nosuch' } : { kind: 'couldnot', reason: 'the Bitcoin node did not answer' };
+  }
+  if (list.length > 0 && missing === list.length) return { kind: 'nosuch' };
+  if (missing > 0 && errors > 0) return { kind: 'couldnot', reason: 'one explorer did not answer and the other does not know this block yet' };
+  return { kind: 'couldnot', reason: 'neither explorer answered' };
+}
+
+/**
+ * Check 7: the summary is signed by CertVerify with a key valid at that time.
+ * @returns {Promise<{ mark: '✓' | '✗' | '?', line: string, reason?: string }>}
+ */
+async function verifyHeadSignature(head, keys, verifySignature, countingTime) {
+  const key = keys.find(k => k && k.keyId === head.keyId);
+  if (!key) return { mark: '?', line: `? Could not check the signature (${VERIFY_UNKNOWN_KEY})`, reason: VERIFY_UNKNOWN_KEY };
+  const lateLine = `✗ Log summary ${head.size} was signed with a key that was not valid at that time`;
+  const created = Date.parse(head.createdAt);
+  const from = Date.parse(key.validFrom);
+  const to = key.validTo ? Date.parse(key.validTo) : null;
+  if (!(from <= created) || (to !== null && !(created < to))) return { mark: '✗', line: lateLine };
+  let ok = null;
+  if (typeof verifySignature === 'function') {
+    try {
+      ok = await verifySignature(base64ToBytes(key.publicKey) || new Uint8Array(0),
+        canonicalBytes({ v: 1, size: head.size, root: head.root, createdAt: head.createdAt }), base64ToBytes(head.signature));
+    } catch {
+      ok = null;
+    }
+  }
+  if (ok === false) return { mark: '✗', line: `✗ Log summary ${head.size} was not signed by CertVerify` };
+  if (ok !== true) return { mark: '?', line: `? Could not check the signature (${VERIFY_NO_ED25519})`, reason: VERIFY_NO_ED25519 };
+  if (to !== null && countingTime !== null && !(countingTime * 1000 < to + 21 * VERIFY_DAY_MS)) return { mark: '✗', line: lateLine };
+  return { mark: '✓', line: `✓ Log summary ${head.size} signed by CertVerify (key ${head.keyId})` };
+}
+
+/** Checks 3 to 7 for one entry of a record that passed check 2. */
+async function verifyEntry(item, ctx) {
+  const size = item.head.size;
+  const result = { lines: [], crossed: false, pendingOnly: false, unchecked: false, verified: false, height: null, time: null, reasons: [] };
+  const cross = (line) => { result.lines.push(line); result.crossed = true; return result; };
+
+  // 3. The entry, exactly as given, hashes to its leaf hash.
+  if (entryLeafHash(item.entry, ctx.hashFn) !== item.leafHash) return cross('✗ Entry was changed');
+  result.lines.push('✓ Entry contents match its fingerprint');
+
+  // 4. The entry is in its log summary.
+  const included = merkleVerifyInclusion(item.index, size, hexToBytes(item.leafHash), item.inclusionProof.map(h => hexToBytes(h)), hexToBytes(item.head.root), ctx.hashFn);
+  if (!included) return cross('✗ Entry is not in its log summary');
+  result.lines.push(`✓ Entry is in log summary ${size}`);
+
+  // 5. The OpenTimestamps proof: parse first, then judge.
+  const parsed = otsParseFile(base64ToBytes(item.ots) || new Uint8Array(0));
+  if (!parsed.ok) return cross('✗ Bitcoin proof is malformed');
+  if (otsHasUnsupported(parsed.tree)) return cross('✗ Bitcoin proof uses an unsupported operation');
+  if (bytesToHex(parsed.digest) !== item.head.root) return cross('✗ Bitcoin proof is for another summary');
+  const attestations = otsAttestations(parsed.tree, parsed.digest, ctx.hashFn);
+  const bitcoin = attestations.filter(a => a.type === 'bitcoin');
+  const pending = attestations.filter(a => a.type === 'pending');
+  if (bitcoin.length === 0 && pending.length === 0) return cross('✗ Bitcoin proof has no attestation');
+  result.pendingOnly = bitcoin.length === 0;
+  result.lines.push(result.pendingOnly ? '– Not yet anchored' : `✓ Bitcoin proof is for log summary ${size}`);
+
+  // 6. Bitcoin blocks confirm the summary.
+  let counting = null;
+  if (!result.pendingOnly) {
+    const judged = [];
+    for (const att of bitcoin) {
+      const expected = att.msg.length === 32 ? otsBitcoinRootHex(att.msg) : '';
+      judged.push({ height: att.height, ...verifyJudgeBlock(await ctx.lookup(att.height), expected) });
+    }
+    const verified = judged.filter(j => j.kind === 'pass' || j.kind === 'pass-one');
+    if (verified.length > 0) {
+      counting = verified.reduce((low, j) => (j.height < low.height ? j : low), verified[0]);
+      result.lines.push(counting.kind === 'pass-one'
+        ? `! Bitcoin block ${counting.height} confirms log summary ${size} (checked against one explorer only)`
+        : `✓ Bitcoin block ${counting.height} confirms log summary ${size}`);
+      for (const j of judged) if (j.kind === 'mismatch' || j.kind === 'nosuch') result.lines.push('! One Bitcoin attestation no longer matches its block');
+      for (const j of judged) {
+        if (j.kind === 'disagree') {
+          result.lines.push(`✗ Explorers disagree about Bitcoin block ${j.height}`);
+          result.crossed = true;
+        }
+      }
+    } else {
+      for (const j of judged) {
+        if (j.kind === 'mismatch') result.lines.push(`✗ Bitcoin block ${j.height} does not match`);
+        else if (j.kind === 'nosuch') result.lines.push(`✗ Bitcoin block ${j.height} does not exist`);
+        else if (j.kind === 'disagree') result.lines.push(`✗ Explorers disagree about Bitcoin block ${j.height}`);
+        else {
+          result.lines.push(`? Could not check Bitcoin block ${j.height} (${j.reason})`);
+          result.reasons.push(j.reason);
+          continue;
+        }
+        result.crossed = true;
+      }
+    }
+    if (counting) {
+      result.height = counting.height;
+      result.time = counting.time;
+    }
+  }
+
+  // 7. The summary is signed by CertVerify.
+  const signature = await ctx.signature(item.head, counting ? counting.time : null);
+  result.lines.push(signature.line);
+  if (signature.mark === '✗') result.crossed = true;
+  if (signature.mark === '?') result.reasons.push(signature.reason);
+
+  if (!result.crossed && !result.pendingOnly) {
+    if (counting && signature.mark === '✓') result.verified = true;
+    else result.unchecked = true;
+  }
+  // Only an unchecked entry's "?" lines ever supply a reason.
+  if (!result.unchecked) result.reasons = [];
+  return result;
+}
+
+/** The result lines of one record (only when the verdict is not "NOT valid"). */
+function verifyResultLines(rec) {
+  const lines = [];
+  const entries = rec.checked;
+  const registered = entries[0];
+  const later = entries.slice(1);
+  const firstReason = (list) => {
+    for (const e of list) if (e.unchecked && e.reasons.length) return e.reasons[0];
+    return '';
+  };
+  if (registered.verified) {
+    lines.push(`This document was registered on or before ${verifyDay(registered.time)} (Bitcoin block ${registered.height}).`);
+  } else if (registered.pendingOnly) {
+    lines.push('Not yet anchored in Bitcoin; download the receipt again later.');
+  } else {
+    lines.push(`Could not check this record (${firstReason([registered])}).`);
+  }
+  if (registered.verified) {
+    const withdrawals = later.filter(e => e.type === 'revoked' || e.type === 'restored');
+    if (withdrawals.some(e => e.unchecked)) {
+      lines.push(`Could not check this record's withdrawals (${firstReason(withdrawals)}).`);
+    } else if (withdrawals.some(e => e.pendingOnly)) {
+      lines.push('Withdrawal status not yet anchored in Bitcoin; download the receipt again later.');
+    } else {
+      const latest = withdrawals.filter(e => e.verified).sort((a, b) => b.index - a.index)[0];
+      if (!latest) lines.push('Status in the proof: not withdrawn.');
+      else if (latest.type === 'revoked') lines.push(`Status in the proof: withdrawn on or before ${verifyDay(latest.time)}.`);
+      else lines.push(`Status in the proof: reinstated on or before ${verifyDay(latest.time)}.`);
+    }
+  }
+  if (rec.pdfMatch) {
+    let line = rec.pdfMatch === 'revision' ? 'The PDF matches this record, through an earlier revision.' : 'The PDF matches this record.';
+    if (registered.pendingOnly) line += ' (This record is not yet anchored in Bitcoin.)';
+    else if (registered.unchecked) line += ' (This record\'s anchor could not be checked.)';
+    lines.push(line);
+  }
+  if (later.some(e => e.pendingOnly)) lines.push('Some entries of this record are not yet anchored in Bitcoin.');
+  if (registered.verified) {
+    const changes = later.filter(e => e.type === 'expiry_changed');
+    if (changes.some(e => e.unchecked)) {
+      lines.push(`Could not check this record's expiry date (${firstReason(changes)}).`);
+    } else if (changes.some(e => e.pendingOnly)) {
+      lines.push('Expiry date not yet anchored in Bitcoin; download the receipt again later.');
+    } else {
+      const latest = [registered, ...changes].filter(e => e.verified && e.carriesExpiry).sort((a, b) => b.index - a.index)[0];
+      if (latest) {
+        const today = new Date().toISOString().slice(0, 10);
+        if (latest.expirationDate === null) lines.push('Expiry date in the proof: none.');
+        else if (latest.expirationDate < today) lines.push(`Expiry date in the proof: ${latest.expirationDate} (expired).`);
+        else lines.push(`Expiry date in the proof: ${latest.expirationDate}.`);
+      }
+    }
+  }
+  return lines;
+}
+
+async function verifyReceipt(text, options) {
+  const hashFn = typeof options.sha256 === 'function' ? options.sha256 : sha256;
+  const keys = Array.isArray(options.keys) ? options.keys : [];
+  const lookupBlock = typeof options.lookupBlock === 'function' ? options.lookupBlock : createExplorerLookup();
+  const pdfBytes = options.pdfBytes instanceof Uint8Array ? options.pdfBytes : null;
+  const invalid = (reason) => ({ verdict: 'invalid', lines: [`✗ This receipt is NOT valid: ${reason}.`] });
+
+  let receipt;
+  try {
+    receipt = JSON.parse(String(text));
+  } catch {
+    return invalid('File is not JSON');
+  }
+  if (!verifyIsObject(receipt) || receipt.format !== VERIFY_FORMAT) return invalid('Not a CertVerify proof receipt');
+  if (!verifyHas(receipt, 'code')) return invalid('Receipt is malformed: code is missing');
+  if (!verifyIsText(receipt.code)) return invalid('Receipt is malformed: code is invalid');
+  if (!verifyHas(receipt, 'records')) return invalid('Receipt is malformed: records is missing');
+  if (!Array.isArray(receipt.records)) return invalid('Receipt is malformed: records is invalid');
+  if (receipt.records.length === 0) return invalid('Receipt contains no records');
+
+  const blockCache = new Map();
+  const signatureCache = new Map();
+  const ctx = {
+    hashFn,
+    lookup: (height) => {
+      if (!blockCache.has(height)) {
+        blockCache.set(height, Promise.resolve().then(() => lookupBlock(height)).catch(() => []));
+      }
+      return blockCache.get(height);
+    },
+    signature: (head, countingTime) => {
+      const id = JSON.stringify([head.size, head.root, head.createdAt, head.keyId, head.signature, countingTime]);
+      if (!signatureCache.has(id)) signatureCache.set(id, verifyHeadSignature(head, keys, options.verifySignature, countingTime));
+      return signatureCache.get(id);
+    },
+  };
+
+  let pdfHash = null;
+  let pdfRevisions = null;
+  if (pdfBytes) {
+    pdfHash = bytesToHex(hashFn(pdfBytes));
+    pdfRevisions = verifyEarlierRevisionHashes(pdfBytes, hashFn);
+  }
+
+  const seenIds = new Set();
+  const seenIndexes = new Set();
+  const records = [];
+  for (let r = 0; r < receipt.records.length; r++) {
+    const raw = receipt.records[r];
+    const rec = {
+      heading: verifyIsObject(raw) && verifyIsText(raw.recordId) ? `Record ${r + 1}: ${raw.recordId}` : `Record ${r + 1}`,
+      passed: false, check2Line: '', pdfMatch: null, checked: [],
+    };
+    const schema = verifyRecordSchema(raw, r);
+    if (schema) {
+      rec.check2Line = `✗ Receipt is malformed: ${schema}`;
+    } else {
+      const problem = verifyRecordConsistency(raw, receipt.code, seenIds, seenIndexes);
+      seenIds.add(raw.recordId);
+      for (const it of raw.entries) seenIndexes.add(it.index);
+      rec.passed = !problem;
+      rec.check2Line = problem ? `✗ ${problem}` : '✓ Receipt entries are consistent';
+    }
+    if (rec.passed && pdfBytes && raw.fileHash !== '') {
+      if (pdfHash === raw.fileHash) rec.pdfMatch = 'exact';
+      else if (pdfRevisions.has(raw.fileHash)) rec.pdfMatch = 'revision';
+    }
+    if (rec.passed) {
+      for (const item of raw.entries) {
+        const checked = await verifyEntry(item, ctx);
+        checked.index = item.index;
+        checked.type = item.entry.type;
+        checked.carriesExpiry = verifyHas(item.entry, 'expirationDate');
+        checked.expirationDate = item.entry.expirationDate;
+        rec.checked.push(checked);
+      }
+    }
+    records.push(rec);
+  }
+
+  const pdfMatchedNone = pdfBytes !== null && !records.some(rec => rec.pdfMatch);
+  const checkLines = [];
+  for (const rec of records) {
+    const lines = [rec.heading];
+    if (rec.pdfMatch) lines.push(rec.pdfMatch === 'revision' ? '✓ PDF matches an earlier revision of this record' : '✓ PDF matches this record');
+    lines.push(rec.check2Line);
+    rec.checked.forEach(e => {
+      lines.push(`Entry ${e.index} (${e.type})`);
+      lines.push(...e.lines);
+    });
+    checkLines.push(lines);
+  }
+  const allEntries = records.flatMap(rec => rec.checked);
+
+  const firstCross = [pdfMatchedNone ? '✗ The PDF matches no record in this receipt' : null, ...checkLines.flat()]
+    .find(line => typeof line === 'string' && line.startsWith('✗ '));
+  if (firstCross) {
+    const lines = [`✗ This receipt is NOT valid: ${firstCross.slice(2)}.`];
+    if (pdfMatchedNone) lines.push('✗ The PDF matches no record in this receipt');
+    for (const group of checkLines) lines.push(...group);
+    return { verdict: 'invalid', lines };
+  }
+
+  const unchecked = allEntries.filter(e => e.unchecked);
+  let verdict;
+  const lines = [];
+  if (unchecked.length > 0) {
+    verdict = 'incomplete';
+    const reason = unchecked.find(e => e.reasons.length)?.reasons[0] || '';
+    lines.push(`? This receipt could not be checked completely: ${reason}.`, 'Incomplete check');
+  } else if (!allEntries.some(e => e.verified)) {
+    verdict = 'nothing_anchored';
+    lines.push('– Nothing in this receipt is anchored in Bitcoin yet; download it again later.');
+  } else {
+    verdict = 'valid';
+    lines.push('✓ This receipt is valid.');
+  }
+  records.forEach((rec, r) => {
+    lines.push(...checkLines[r]);
+    lines.push(...verifyResultLines(rec));
+  });
+  lines.push(VERIFY_CLOSING);
+  return { verdict, lines };
+}
+
+/**
+ * Checks a proof receipt.
+ * @param {string} text the receipt file's text
+ * @param {{
+ *   pdfBytes?: Uint8Array,
+ *   lookupBlock?: (height: number) => Promise<Array<{ source: string, status: string, hash?: string, merkleRoot?: string, time?: number, reason?: string }>>,
+ *   sha256?: (bytes: Uint8Array) => Uint8Array,
+ *   keys?: Array<{ keyId: string, publicKey: string, validFrom: string, validTo: string | null }>,
+ *   verifySignature?: (publicKeyRaw: Uint8Array, message: Uint8Array, signature: Uint8Array) => Promise<boolean | null>,
+ * }} [options]
+ * @returns {Promise<{ verdict: 'valid' | 'invalid' | 'incomplete' | 'nothing_anchored', lines: string[] }>}
+ */
+async function verify(text, options) {
+  try {
+    return await verifyReceipt(text, options || {});
+  } catch {
+    return { verdict: 'invalid', lines: ['✗ This receipt is NOT valid: Receipt is malformed.'] };
+  }
+}
+
+// ---- config.js
+// The checker's settings, the one place each is kept.
+//
+// REPO_URL: the address of the public repository of this checker (empty until it exists). The
+// hosted page links to it, and receipts name it.
+//
+// LOG_KEYS: CertVerify's public keys for signed log summaries. A retired key only gets a
+// `validTo`; keys are never removed, so summaries signed with them keep their meaning.
+//   keyId     first 8 hex characters of the SHA-256 of the raw public key
+//   publicKey base64 of the raw 32-byte Ed25519 public key
+//   validFrom ISO time from which the key may sign
+//   validTo   ISO time from which it may no longer sign, or null
+
+/** @type {string} */
+const REPO_URL = 'https://github.com/dcreus-eng/certverify-checker';
+
+/** @type {Array<{ keyId: string, publicKey: string, validFrom: string, validTo: string | null }>} */
+const LOG_KEYS = [
+  { keyId: '727c4c50', publicKey: 'qtVutp7M/FWAaZ2vvdQDxZVfwL+vSxR0vq05AnqfRwE=', validFrom: '2026-12-02T11:44:52.200Z', validTo: null },
+];
+
+globalThis.CertVerifyChecker = { verify, LOG_KEYS };
+// ---- page script
+// The page's own script. build.mjs puts the checker's modules before it, in one scope, so
+// `verify`, `createExplorerLookup`, `sha256` and `LOG_KEYS` are defined here.
+if (typeof document !== 'undefined') {
+  (function () {
+    var chosen = { receipt: null, pdf: null };
+    var checkButton = document.getElementById('check');
+    var resultArea = document.getElementById('result');
+
+    // Ed25519 through WebCrypto: null when this browser cannot check it, false for any other failure.
+    function pageVerifySignature(publicKeyRaw, message, signature) {
+      return (async function () {
+        try {
+          if (!globalThis.crypto || !globalThis.crypto.subtle) return null;
+          var key = await globalThis.crypto.subtle.importKey('raw', publicKeyRaw, { name: 'Ed25519' }, false, ['verify']);
+          return await globalThis.crypto.subtle.verify('Ed25519', key, signature, message);
+        } catch (err) {
+          return err && err.name === 'NotSupportedError' ? null : false;
+        }
+      })();
+    }
+
+    function choose(kind, file) {
+      chosen[kind] = file || null;
+      document.getElementById(kind + '-name').textContent = file ? file.name : '';
+      checkButton.disabled = !chosen.receipt;
+    }
+
+    function setUpPicker(kind) {
+      var zone = document.getElementById(kind + '-zone');
+      var input = document.getElementById(kind + '-file');
+      input.addEventListener('change', function () { choose(kind, input.files && input.files[0]); });
+      zone.addEventListener('dragover', function (e) { e.preventDefault(); zone.classList.add('dragging'); });
+      zone.addEventListener('dragleave', function () { zone.classList.remove('dragging'); });
+      zone.addEventListener('drop', function (e) {
+        e.preventDefault();
+        zone.classList.remove('dragging');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) choose(kind, e.dataTransfer.files[0]);
+      });
+    }
+
+    function classFor(line) {
+      var first = line.charAt(0);
+      if (first === '✓') return 'ok';
+      if (first === '✗') return 'bad';
+      if (first === '!') return 'warn';
+      if (first === '?' || first === '–') return 'muted';
+      return '';
+    }
+
+    function show(lines) {
+      resultArea.textContent = '';
+      lines.forEach(function (line) {
+        var div = document.createElement('div');
+        div.textContent = line;
+        var cls = classFor(line);
+        if (cls) div.className = cls;
+        resultArea.appendChild(div);
+      });
+    }
+
+    async function runCheck() {
+      if (!chosen.receipt) return;
+      checkButton.disabled = true;
+      resultArea.textContent = 'Checking…';
+      try {
+        var text = await chosen.receipt.text();
+        var pdfBytes = chosen.pdf ? new Uint8Array(await chosen.pdf.arrayBuffer()) : undefined;
+        var result = await verify(text, {
+          pdfBytes: pdfBytes,
+          lookupBlock: createExplorerLookup(),
+          sha256: sha256,
+          keys: LOG_KEYS,
+          verifySignature: pageVerifySignature,
+        });
+        show(result.lines);
+      } catch (err) {
+        show(['✗ This receipt is NOT valid: File is not JSON.']);
+      } finally {
+        checkButton.disabled = !chosen.receipt;
+      }
+    }
+
+    setUpPicker('receipt');
+    setUpPicker('pdf');
+    checkButton.addEventListener('click', runCheck);
+  })();
+}
+
+})();
+</script>
+</body>
+</html>

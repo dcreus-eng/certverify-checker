@@ -1,0 +1,14 @@
+{
+  "name": "certverify-checker",
+  "version": "1.0.0",
+  "description": "Checks a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "bin": { "certverify-checker": "cli.js" },
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test"
+  }
+}
