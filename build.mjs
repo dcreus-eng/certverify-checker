@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO_URL } from './src/config.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const MODULES = ['sha256', 'canonical', 'merkle', 'ots', 'explorers', 'verify', 'config'];
+const MODULES = ['sha256', 'canonical', 'merkle', 'ots', 'explorers', 'verify', 'lookup', 'config'];
 
 function moduleSource(name) {
   const text = fs.readFileSync(path.join(HERE, 'src', `${name}.js`), 'utf8');

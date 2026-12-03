@@ -71,6 +71,9 @@
   .verdict-invalid { --tone: var(--bad); }
   .verdict-incomplete { --tone: var(--warn); }
   .verdict-nothing_anchored { --tone: var(--muted); }
+  .verdict-not_registered { --tone: var(--bad); }
+  .verdict-not_in_log_yet { --tone: var(--muted); }
+  .verdict-unreachable { --tone: var(--warn); }
   .verdict-title { display: block; font-size: 1.05rem; font-weight: 700; color: var(--fg); }
   .verdict-text { margin: 4px 0 0; }
 
@@ -92,7 +95,7 @@
 <main>
   <section class="hero">
     <h1>CertVerify proof checker</h1>
-    <p>Check a CertVerify proof receipt, and optionally the PDF, using only public Bitcoin data. Nothing is sent to CertVerify.</p>
+    <p>Choose a CertVerify document to check that it is exactly the registered file, and when it was registered. Your file never leaves this device.</p>
     <ul class="trust-points">
       <li class="trust-point">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
@@ -110,20 +113,20 @@
   </section>
 
   <section class="card">
-    <h2>Check a proof receipt</h2>
+    <h2>Check a document</h2>
     <div class="pickers">
-      <label class="picker" id="receipt-zone">
-        <strong>Proof receipt (.json)</strong>
-        <input type="file" id="receipt-file" accept=".json,application/json">
-        <span class="chosen" id="receipt-name"></span>
-      </label>
       <label class="picker" id="pdf-zone">
-        <strong>PDF (optional)</strong>
+        <strong>Document (PDF)</strong>
         <input type="file" id="pdf-file" accept=".pdf,application/pdf">
         <span class="chosen" id="pdf-name"></span>
       </label>
+      <label class="picker" id="receipt-zone">
+        <strong>Proof receipt (.json, optional)</strong>
+        <input type="file" id="receipt-file" accept=".json,application/json">
+        <span class="chosen" id="receipt-name"></span>
+      </label>
     </div>
-    <p class="note">Get the proof receipt on the document's verify page: open the link or scan the QR code on the document, then click "Download proof receipt".</p>
+    <p class="note">The PDF is all you need: choose the file you were given, not a scan or a printout. The checker sends only its fingerprint (SHA-256) to CertVerify, to fetch the document's public proof, and then checks that proof against public data. Have a proof receipt from the verify page? Add it, and nothing is sent to CertVerify at all.</p>
     <button type="button" id="check" disabled>Check</button>
     <div id="result" role="status" aria-live="polite"></div>
   </section>
@@ -131,9 +134,9 @@
   <section class="card">
     <h2>How to check a document</h2>
     <ol>
-      <li>Open the document's verify page (scan its QR code or open its verification link) and click "Download proof receipt".</li>
-      <li>Choose the receipt here. Add the PDF too if you have it, to confirm the file itself.</li>
-      <li>Click Check. The result appears below the form.</li>
+      <li>Choose the document's PDF: the file you were given, not a scan or a printout.</li>
+      <li>Click Check. The checker fetches the document's public proof and checks it against CertVerify's published key and public Bitcoin data. The result appears below the form.</li>
+      <li>Optional: if you saved a proof receipt from the document's verify page ("Download proof receipt"), add it too. Then the check needs nothing from CertVerify.</li>
     </ol>
   </section>
 
@@ -143,15 +146,15 @@
       <li>The record is CertVerify's: the log summary is signed with one of CertVerify's published keys.</li>
       <li>The record is in the public log and has not been changed since it was added.</li>
       <li>The log existed at the date shown: its summary is anchored in the Bitcoin blockchain, and the block is checked against public block explorers (blockstream.info and mempool.space).</li>
-      <li>If you add the PDF: the file is exactly the registered one, byte for byte.</li>
+      <li>The file is exactly the registered one, byte for byte, or the registered one with signatures added after it was issued.</li>
     </ul>
   </section>
 
   <section class="card">
     <h2>Why you can trust the result</h2>
     <ul>
-      <li>Nothing you check is sent to CertVerify. The check runs entirely in your browser; while it runs, the only requests go to two public Bitcoin block explorers, for block data.</li>
-      <li>It does not depend on CertVerify staying online. The receipt holds everything needed, and the proof lives in the Bitcoin blockchain.</li>
+      <li>Your file never leaves this device. Without a receipt, the checker sends only the file's fingerprint (SHA-256) to CertVerify, to fetch its public proof; with a receipt, nothing is sent to CertVerify. The only other requests go to two public Bitcoin block explorers, for block data.</li>
+      <li>You do not have to trust CertVerify's answer: the proof is checked against CertVerify's published key and the Bitcoin blockchain, so a forged or changed proof fails. A saved proof receipt can be checked even if CertVerify is offline.</li>
       <li>The code is open. Read it, run it from the command line, or use it with your own Bitcoin node.<!-- TRUST_LINKS --></li>
     </ul>
   </section>
@@ -159,7 +162,9 @@
   <section class="card">
     <h2>Good to know</h2>
     <h3>What is a proof receipt?</h3>
-    <p>A small file (.json) with the document's record and the cryptographic proofs that tie it to CertVerify's public log and to Bitcoin.</p>
+    <p>A small file (.json) with the document's record and the cryptographic proofs that tie it to CertVerify's public log and to Bitcoin. The checker fetches it for you; download one from the verify page if you want to check without contacting CertVerify.</p>
+    <h3>What if the checker finds no record?</h3>
+    <p>Then this exact file is not one CertVerify registered. Any change gives a different fingerprint: editing, re-saving or printing to a new PDF, or a scan. Open the document's verify page through its QR code to see what is registered, or ask the issuer for the original file.</p>
     <h3>Does a valid result mean the content is true?</h3>
     <p>No. It confirms that the file and its record are exactly as registered, by whom and when. It does not judge the content or its legal effect.</p>
     <h3>What if a check says NOT valid?</h3>
@@ -170,8 +175,13 @@
 </main>
 <script>
 // The page's own script. build.mjs puts the checker's modules before it, in one scope, so
-// `verify`, `createExplorerLookup`, `sha256` and `LOG_KEYS` are defined here.
+// `verify`, `fetchReceiptForPdf`, `createExplorerLookup`, `sha256`, `LOG_KEYS` and
+// `CERTVERIFY_API` are defined here.
 if (typeof document !== 'undefined') {
+  // Where a PDF-only check asks for the public proof: this site when the script was loaded as a
+  // separate file (the hosted page), CertVerify's address when it is inlined (the offline file and
+  // any copy of it). Read here, while document.currentScript is still set.
+  var apiBase = document.currentScript && document.currentScript.src ? '' : CERTVERIFY_API;
   (function () {
     var chosen = { receipt: null, pdf: null };
     var checkButton = document.getElementById('check');
@@ -185,6 +195,12 @@ if (typeof document !== 'undefined') {
       invalid: ['✗ NOT valid', 'At least one check failed. Do not rely on this document; the line marked ✗ below says why.'],
       incomplete: ['Could not check completely', 'Some checks could not be completed; the line marked ? below says why. This is not a pass.'],
       nothing_anchored: ['Not anchored in Bitcoin yet', 'The record is in CertVerify\'s log, but the log has not been anchored in Bitcoin yet. This usually takes up to two days; download a fresh receipt from the verify page later and check it again.'],
+      // Shown instead of nothing_anchored when the checker fetched the receipt itself.
+      nothing_anchored_fetched: ['Not anchored in Bitcoin yet', 'The record is in CertVerify\'s log, but the log has not been anchored in Bitcoin yet. This usually takes up to two days; check the document again later.'],
+      // The answers of a PDF-only check that found no receipt to check.
+      not_registered: ['No record of this file', 'CertVerify has no record of this exact file. If it was changed in any way, even re-saved, its fingerprint no longer matches. Do not rely on it until you have checked it on its verify page (scan its QR code) or with the issuer.'],
+      not_in_log_yet: ['Registered; public proof not ready yet', 'CertVerify has this file on record as {code}, but its public proof is not ready yet: the public log is published once a day and then timestamped by an external service. The verify page already shows its status. Check it here again within a day.'],
+      unreachable: ['Could not reach CertVerify', 'The checker could not fetch the document\'s public proof. Check your connection and try again, or add a saved proof receipt.'],
     };
 
     // Ed25519 through WebCrypto: null when this browser cannot check it, false for any other failure.
@@ -203,7 +219,7 @@ if (typeof document !== 'undefined') {
     function choose(kind, file) {
       chosen[kind] = file || null;
       document.getElementById(kind + '-name').textContent = file ? file.name : '';
-      checkButton.disabled = !chosen.receipt;
+      checkButton.disabled = !(chosen.receipt || chosen.pdf);
     }
 
     function setUpPicker(kind) {
@@ -240,8 +256,9 @@ if (typeof document !== 'undefined') {
     }
 
     // Puts the banner in as the result area's first child, after show() has added the lines.
-    function showVerdict(verdict) {
-      var texts = VERDICTS[verdict];
+    // fetched: the checker fetched the receipt itself; code replaces {code} (null: "this document").
+    function showVerdict(verdict, fetched, code) {
+      var texts = fetched && verdict === 'nothing_anchored' ? VERDICTS.nothing_anchored_fetched : VERDICTS[verdict];
       if (!texts) return;
       var banner = document.createElement('div');
       banner.className = 'verdict verdict-' + verdict;
@@ -251,15 +268,63 @@ if (typeof document !== 'undefined') {
       title.textContent = texts[0];
       var sentence = document.createElement('p');
       sentence.className = 'verdict-text';
-      sentence.textContent = texts[1];
+      sentence.textContent = texts[1].replace('{code}', code === null ? 'this document' : code);
       banner.appendChild(title);
       banner.appendChild(sentence);
       resultArea.insertBefore(banner, resultArea.firstChild);
     }
 
+    // A PDF without a receipt: fetch the receipt by the file's fingerprint, then check it with the PDF.
+    async function runPdfOnlyCheck() {
+      try {
+        resultArea.textContent = 'Fetching the document\'s public proof…';
+        var pdfBytes = new Uint8Array(await chosen.pdf.arrayBuffer());
+        var found = await fetchReceiptForPdf(pdfBytes, { sha256: sha256, apiBase: apiBase, fetchFn: function (u) { return fetch(u); } });
+        if (found.kind === 'not_registered') {
+          show(['No record of this exact file was found.']);
+          showVerdict('not_registered', true, null);
+          return;
+        }
+        if (found.kind === 'not_in_log_yet') {
+          show([]);
+          showVerdict('not_in_log_yet', true, found.code);
+          return;
+        }
+        if (found.kind !== 'found') {
+          show(['Reason: ' + found.reason + '.']);
+          showVerdict('unreachable', true, null);
+          return;
+        }
+        var code = null;
+        try { var c = JSON.parse(found.text).code; if (typeof c === 'string') code = c; } catch (e) {}
+        var fetchedLine = 'Public proof fetched from CertVerify for ' + (code === null ? 'this document' : code) + '.';
+        resultArea.textContent = 'Checking…';
+        var result = await verify(found.text, {
+          pdfBytes: pdfBytes,
+          lookupBlock: createExplorerLookup(),
+          sha256: sha256,
+          keys: LOG_KEYS,
+          verifySignature: pageVerifySignature,
+        });
+        show([fetchedLine].concat(result.lines));
+        showVerdict(result.verdict, true, null);
+      } catch (err) {
+        show(['Reason: unexpected error.']);
+        showVerdict('unreachable', true, null);
+      }
+    }
+
     async function runCheck() {
-      if (!chosen.receipt) return;
+      if (!chosen.receipt && !chosen.pdf) return;
       checkButton.disabled = true;
+      if (!chosen.receipt) {
+        try {
+          await runPdfOnlyCheck();
+        } finally {
+          checkButton.disabled = !(chosen.receipt || chosen.pdf);
+        }
+        return;
+      }
       resultArea.textContent = 'Checking…';
       try {
         var text = await chosen.receipt.text();
@@ -272,12 +337,12 @@ if (typeof document !== 'undefined') {
           verifySignature: pageVerifySignature,
         });
         show(result.lines);
-        showVerdict(result.verdict);
+        showVerdict(result.verdict, false, null);
       } catch (err) {
         show(['✗ This receipt is NOT valid: File is not JSON.']);
-        showVerdict('invalid');
+        showVerdict('invalid', false, null);
       } finally {
-        checkButton.disabled = !chosen.receipt;
+        checkButton.disabled = !(chosen.receipt || chosen.pdf);
       }
     }
 

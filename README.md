@@ -1,9 +1,9 @@
 # CertVerify proof checker
 
-A free, open-source checker for CertVerify proof receipts. It proves, using only public Bitcoin
-data, that a document was registered in CertVerify's public log on or before a given date, and
-whether it was withdrawn. **It needs no CertVerify server**: it keeps working even if CertVerify
-disappears.
+A free, open-source checker for CertVerify documents and proof receipts. It proves, using only
+public Bitcoin data, that a document was registered in CertVerify's public log on or before a given
+date, and whether it was withdrawn. With a proof receipt it needs no CertVerify server; with only
+the PDF it asks CertVerify for the document's public proof, sending only the file's fingerprint.
 
 MIT licence. No dependencies.
 
@@ -22,17 +22,24 @@ It contains no title, names, email addresses or reasons for withdrawal.
 
 ## How to use it
 
-**In a browser, offline:** open `dist/certverify-checker.html` (one self-contained file; only the
-Bitcoin lookups need the internet). Choose the receipt, and optionally the PDF, then click
-**Check**. A copy is also hosted at https://www.certverify.app/checker/.
+**In a browser, offline:** open `dist/certverify-checker.html` (one self-contained file; it needs
+the internet to fetch the document's public proof from CertVerify and for the Bitcoin lookups, or
+only for the Bitcoin lookups if you add a proof receipt). Choose the document's PDF (and, if you
+have one, its proof receipt), then click **Check**. A copy is also hosted at
+https://www.certverify.app/checker/.
 
-**On the command line** (Node 18 or later):
+**On the command line** (Node 18 or later), with the PDF alone or with a proof receipt:
 
 ```
+node cli.js document.pdf
 node cli.js certverify-proof-CERT-AB12CD.json [document.pdf]
 ```
 
-To use your own Bitcoin node instead of the public explorers:
+The PDF form sends only the file's SHA-256 fingerprint to CertVerify, to fetch the document's
+public proof, and then checks that proof like a receipt. With a receipt, nothing is sent to
+CertVerify.
+
+To use your own Bitcoin node instead of the public explorers (with either form):
 
 ```
 node cli.js receipt.json --bitcoin-rpc http://127.0.0.1:8332/ --rpc-cookie ~/.bitcoin/.cookie
@@ -40,7 +47,9 @@ node cli.js receipt.json --bitcoin-rpc http://127.0.0.1:8332/ --rpc-user NAME --
 ```
 
 Exit codes: 0 valid, 1 NOT valid, 2 could not be checked completely, 3 nothing anchored in
-Bitcoin yet (download the receipt again later), 4 usage error or unreadable file.
+Bitcoin yet (download the receipt again later), 4 usage error or unreadable file, 5 no record of
+this file (PDF form), 6 the file is registered but its public proof is not ready yet (PDF form;
+check again within a day), 7 could not reach CertVerify (PDF form).
 
 ## What it checks
 
@@ -98,4 +107,4 @@ ots verify -d <root hex> head.ots
 - `node --test` runs the tests in `test/` (Merkle test vectors from Certificate Transparency, see
   `test/vectors/NOTICE.md`).
 
-Copied from `checker/` of the CertVerify repository at commit 3b39ee8db54b6f562abe4434f9935aa790855db5.
+Copied from `checker/` of the CertVerify repository at commit f8602415b691241bee44288f782adf955787c59b.

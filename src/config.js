@@ -3,6 +3,9 @@
 // REPO_URL: the address of the public repository of this checker (empty until it exists). The
 // hosted page links to it, and receipts name it.
 //
+// CERTVERIFY_API: the address the checker asks for a document's public proof when it has only the
+// PDF. Used only by the offline file and the command line; the hosted page asks its own site.
+//
 // LOG_KEYS: CertVerify's public keys for signed log summaries. A retired key only gets a
 // `validTo`; keys are never removed, so summaries signed with them keep their meaning.
 //   keyId     first 8 hex characters of the SHA-256 of the raw public key
@@ -12,6 +15,9 @@
 
 /** @type {string} */
 export const REPO_URL = 'https://github.com/dcreus-eng/certverify-checker';
+
+/** @type {string} */
+export const CERTVERIFY_API = 'https://www.certverify.app';
 
 /** @type {Array<{ keyId: string, publicKey: string, validFrom: string, validTo: string | null }>} */
 export const LOG_KEYS = [

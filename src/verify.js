@@ -109,7 +109,7 @@ function verifyRecordConsistency(rec, code, seenIds, seenIndexes) {
 }
 
 /** SHA-256 of each earlier revision of a PDF (a prefix ending at a %%EOF marker), as the check page does. */
-function verifyEarlierRevisionHashes(bytes, hashFn) {
+export function verifyEarlierRevisionHashes(bytes, hashFn) {
   const out = new Set();
   const ends = [];
   for (let i = 0; i + 5 <= bytes.length && ends.length < 20; i++) {
